@@ -190,6 +190,20 @@ impl NiceEguiApp for EqGui {
         _frame: &mut nice_plug_egui::Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         self.gui_ctx = Some(nice_gui_ctx);
+        {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "inter".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))),
+            );
+            fonts.font_data.insert(
+                "inter_semibold".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf"))),
+            );
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter".to_owned());
+            fonts.families.entry(egui::FontFamily::Name("semibold".into())).or_default().push("inter_semibold".to_owned());
+            egui_ctx.set_fonts(fonts);
+        }
         if !self.update_started {
             self.update_started = true;
             crate::updater::check_in_background(self.update.clone());

@@ -2,8 +2,12 @@ name: Build CLAP
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -21,17 +25,30 @@ jobs:
       - name: Build release
         run: cargo build --release
 
-      - name: Package .clap (Windows)
+      - name: Package .clap
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/comp_dynamics_eq.dll "dist/Comp Dynamics EQ.clap"
+          Compress-Archive -Path "dist/Comp Dynamics EQ.clap" -DestinationPath "dist/Comp-Dynamics-EQ-windows.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: comp-dynamics-eq-windows-clap
-          path: dist/Comp Dynamics EQ.clap
+          name: comp-dynamics-eq-windows
+          path: dist/Comp-Dynamics-EQ-windows.zip
           if-no-files-found: error
+
+      - name: Publish release (main only)
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" "dist/Comp-Dynamics-EQ-windows.zip" \
+            --title "Comp Dynamics EQ build ${GITHUB_RUN_NUMBER}" \
+            --notes "Commit ${GITHUB_SHA}" \
+            --latest
 
   linux:
     runs-on: ubuntu-latest
@@ -50,7 +67,7 @@ jobs:
       - name: Build release
         run: cargo build --release
 
-      - name: Package .clap (Linux)
+      - name: Package .clap
         run: |
           mkdir -p dist
           cp target/release/libcomp_dynamics_eq.so "dist/Comp Dynamics EQ.clap"

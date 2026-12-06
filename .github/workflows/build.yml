@@ -23,6 +23,8 @@ jobs:
         run: cargo test --lib --release
 
       - name: Build release
+        env:
+          CDEQ_BUILD: ${{ github.run_number }}
         run: cargo build --release
 
       - name: Package .clap

@@ -4,6 +4,7 @@ mod dsp;
 mod granular;
 mod td_compander;
 mod gui;
+mod updater;
 
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::prelude::*;
@@ -233,6 +234,7 @@ impl Plugin for CompDynamicsEq {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        updater::cleanup_old();
         create_egui_editor(
             self.editor_state.clone(),
             RepaintNotifier::default(),

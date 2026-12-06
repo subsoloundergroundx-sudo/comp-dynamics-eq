@@ -48,6 +48,8 @@ pub struct EqGui {
     window: Vec<f32>,
     selected: usize,
     dragging: bool,
+    update: crate::updater::SharedState,
+    update_started: bool,
 }
 
 impl EqGui {
@@ -67,7 +69,35 @@ impl EqGui {
             window,
             selected: 0,
             dragging: false,
+            update: crate::updater::new_state(),
+            update_started: false,
         }
+    }
+
+    fn update_bar(&mut self, ctx: &egui::Context) {
+        use crate::updater::UpdateState;
+        let state = self.update.lock().map(|g| g.clone()).unwrap_or(UpdateState::Idle);
+        let text = match &state {
+            UpdateState::Idle | UpdateState::Checking => None,
+            UpdateState::UpToDate => None,
+            UpdateState::Available { build, .. } => Some(format!("Atualização disponível (build {build})")),
+            UpdateState::Downloading => Some("Baixando atualização…".to_string()),
+            UpdateState::Ready => Some("Atualizado. Reinicie a DAW.".to_string()),
+            UpdateState::Error(e) => Some(format!("Atualização: {e}")),
+        };
+        let Some(text) = text else { return };
+        egui::Area::new(egui::Id::new("update_bar"))
+            .anchor(egui::Align2::RIGHT_TOP, [-8.0, 6.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(text).size(11.0).color(TEXT));
+                    if let UpdateState::Available { url, .. } = &state {
+                        if ui.button("Atualizar").clicked() {
+                            crate::updater::install_in_background(self.update.clone(), url.clone());
+                        }
+                    }
+                });
+            });
     }
 
     // ---- parameter writes (gesture wrapped per call) ----
@@ -160,6 +190,10 @@ impl NiceEguiApp for EqGui {
         _frame: &mut nice_plug_egui::Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         self.gui_ctx = Some(nice_gui_ctx);
+        if !self.update_started {
+            self.update_started = true;
+            crate::updater::check_in_background(self.update.clone());
+        }
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = BG;
@@ -172,6 +206,7 @@ impl NiceEguiApp for EqGui {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
+        self.update_bar(ui.ctx());
         let sample_rate = self.shared.sample_rate.load(Ordering::Relaxed) as f32;
         self.update_spectrum();
 

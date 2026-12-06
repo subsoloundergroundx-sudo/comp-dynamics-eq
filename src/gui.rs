@@ -473,6 +473,8 @@ impl NiceEguiApp for EqGui {
                     ui.selectable_value(&mut mode, crate::ModeParam::Static, "Static");
                     ui.selectable_value(&mut mode, crate::ModeParam::Down, "Down");
                     ui.selectable_value(&mut mode, crate::ModeParam::Up, "Up");
+                    ui.selectable_value(&mut mode, crate::ModeParam::Spiff, "Spiff");
+                    ui.selectable_value(&mut mode, crate::ModeParam::AntiTransient, "Anti-transient");
                 });
             if mode != before {
                 if let Some(ctx) = &self.gui_ctx {

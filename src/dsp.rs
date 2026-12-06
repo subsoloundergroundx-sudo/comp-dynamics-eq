@@ -5,7 +5,7 @@
 
 use std::f32::consts::PI;
 
-pub const NUM_BANDS: usize = 6;
+pub const NUM_BANDS: usize = 12;
 const COEF_UPDATE: usize = 32; // dynamic gain refresh interval, in samples
 
 /// RBJ-cookbook biquad, transposed direct form II.
@@ -89,6 +89,10 @@ pub enum Mode {
     Static,
     Down,
     Up,
+    /// Boosts the attack of transients in the band (fast envelope above slow).
+    Spiff,
+    /// Cuts the attack of transients in the band.
+    AntiTransient,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +116,8 @@ struct BandState {
     attack_coef: f32,
     release_coef: f32,
     live_gain_db: f32,
+    fast_lin: f32,
+    slow_lin: f32,
 }
 
 impl Default for BandState {
@@ -123,6 +129,8 @@ impl Default for BandState {
             attack_coef: 0.0,
             release_coef: 0.0,
             live_gain_db: 0.0,
+            fast_lin: 0.0,
+            slow_lin: 0.0,
         }
     }
 }
@@ -190,6 +198,10 @@ impl DynamicEq {
     /// Process a stereo block in place. `settings` must be the same for the whole block.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32], settings: &[BandSettings; NUM_BANDS]) {
         let n = left.len().min(right.len());
+        let fast_a = 1.0 - (-1.0 / (0.001 * self.fs)).exp();
+        let fast_r = 1.0 - (-1.0 / (0.010 * self.fs)).exp();
+        let slow_a = 1.0 - (-1.0 / (0.030 * self.fs)).exp();
+        let slow_r = 1.0 - (-1.0 / (0.300 * self.fs)).exp();
         for (band, s) in settings.iter().enumerate() {
             if !s.enabled {
                 self.bands[band].live_gain_db = 0.0;
@@ -211,6 +223,10 @@ impl DynamicEq {
                         let env_lin = db_to_lin(st.env_db);
                         let coef = if peak > env_lin { st.attack_coef } else { st.release_coef };
                         st.env_db = lin_to_db(coef * env_lin + (1.0 - coef) * peak);
+                        let fc = if peak > st.fast_lin { fast_a } else { fast_r };
+                        st.fast_lin = fc * st.fast_lin + (1.0 - fc) * peak;
+                        let sc = if peak > st.slow_lin { slow_a } else { slow_r };
+                        st.slow_lin = sc * st.slow_lin + (1.0 - sc) * peak;
                     }
                 }
 
@@ -230,6 +246,11 @@ impl DynamicEq {
                     Mode::Up => {
                         let under = (s.threshold_db - st.env_db).max(0.0);
                         (under * slope).min(limit)
+                    }
+                    Mode::Spiff | Mode::AntiTransient => {
+                        let t = (lin_to_db(st.fast_lin.max(1e-6)) - lin_to_db(st.slow_lin.max(1e-6))).max(0.0);
+                        let amt = (t * slope).min(limit);
+                        if s.mode == Mode::Spiff { amt } else { -amt }
                     }
                 };
                 st.live_gain_db = dyn_db;

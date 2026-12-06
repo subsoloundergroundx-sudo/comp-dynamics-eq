@@ -48,6 +48,10 @@ pub enum ModeParam {
     Down,
     #[name = "Up"]
     Up,
+    #[name = "Spiff"]
+    Spiff,
+    #[name = "Anti-transient"]
+    AntiTransient,
 }
 
 #[derive(Enum, Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +153,8 @@ impl BandParams {
                 ModeParam::Static => Mode::Static,
                 ModeParam::Down => Mode::Down,
                 ModeParam::Up => Mode::Up,
+                ModeParam::Spiff => Mode::Spiff,
+                ModeParam::AntiTransient => Mode::AntiTransient,
             },
         }
     }
@@ -172,7 +178,7 @@ pub struct CompDynamicsEqParams {
 impl Default for CompDynamicsEqParams {
     fn default() -> Self {
         // Default centre frequencies spread across the audible range.
-        let defaults = [60.0, 180.0, 500.0, 1400.0, 4000.0, 11000.0];
+        let defaults = [40.0, 90.0, 180.0, 350.0, 700.0, 1400.0, 2500.0, 4000.0, 6000.0, 8500.0, 12000.0, 16000.0];
         Self {
             bands: std::array::from_fn(|i| BandParams::new(defaults[i])),
             output: FloatParam::new("Output", 0.0, FloatRange::Linear { min: -24.0, max: 24.0 })

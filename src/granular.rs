@@ -196,7 +196,8 @@ impl Granular {
                     continue;
                 }
                 match s.mode {
-                    Mode::Static => target += self.shape_db[b][k],
+                    // Transient modes are zero-latency only for now; granular treats them as Static.
+                    Mode::Static | Mode::Spiff | Mode::AntiTransient => target += self.shape_db[b][k],
                     Mode::Down => {
                         let slope = 1.0 - 1.0 / s.ratio.max(1.0);
                         let over = (env - s.threshold_db).max(0.0);

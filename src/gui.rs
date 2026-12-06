@@ -50,6 +50,7 @@ pub struct EqGui {
     dragging: bool,
     update: crate::updater::SharedState,
     update_started: bool,
+    update_hidden: bool,
 }
 
 impl EqGui {
@@ -71,33 +72,52 @@ impl EqGui {
             dragging: false,
             update: crate::updater::new_state(),
             update_started: false,
+            update_hidden: false,
         }
     }
 
     fn update_bar(&mut self, ctx: &egui::Context) {
         use crate::updater::UpdateState;
         let state = self.update.lock().map(|g| g.clone()).unwrap_or(UpdateState::Idle);
-        let text = match &state {
-            UpdateState::Idle | UpdateState::Checking => None,
-            UpdateState::UpToDate => None,
-            UpdateState::Available { build, .. } => Some(format!("Atualização disponível (build {build})")),
-            UpdateState::Downloading => Some("Baixando atualização…".to_string()),
-            UpdateState::Ready => Some("Atualizado. Reinicie a DAW.".to_string()),
-            UpdateState::Error(e) => Some(format!("Atualização: {e}")),
+        let (title, body, url) = match &state {
+            UpdateState::Available { build, url } => (
+                "Atualização disponível",
+                format!("Build {build} do Comp Dynamics EQ está no GitHub."),
+                Some(url.clone()),
+            ),
+            UpdateState::Downloading => ("Atualizando", "Baixando a nova versão…".to_string(), None),
+            UpdateState::Ready => ("Atualizado", "Reinicie a DAW para carregar a nova versão.".to_string(), None),
+            UpdateState::Error(e) => ("Falha na atualização", e.clone(), None),
+            _ => return,
         };
-        let Some(text) = text else { return };
-        egui::Area::new(egui::Id::new("update_bar"))
-            .anchor(egui::Align2::RIGHT_TOP, [-8.0, 6.0])
+        if self.update_hidden {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(title)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
             .show(ctx, |ui| {
+                ui.label(egui::RichText::new(body).size(12.0).color(TEXT));
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(text).size(11.0).color(TEXT));
-                    if let UpdateState::Available { url, .. } = &state {
-                        if ui.button("Atualizar").clicked() {
+                    if let Some(url) = &url {
+                        if ui.button("Atualizar agora").clicked() {
                             crate::updater::install_in_background(self.update.clone(), url.clone());
                         }
+                        if ui.button("Depois").clicked() {
+                            self.update_hidden = true;
+                        }
+                    } else if ui.button("OK").clicked() {
+                        self.update_hidden = true;
                     }
                 });
             });
+        if !open {
+            self.update_hidden = true;
+        }
     }
 
     // ---- parameter writes (gesture wrapped per call) ----

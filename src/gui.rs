@@ -51,6 +51,8 @@ pub struct EqGui {
     update: crate::updater::SharedState,
     update_started: bool,
     update_hidden: bool,
+    popup_band: Option<usize>,
+    last_rect: Rect,
 }
 
 impl EqGui {
@@ -73,6 +75,49 @@ impl EqGui {
             update: crate::updater::new_state(),
             update_started: false,
             update_hidden: false,
+            popup_band: None,
+            last_rect: Rect::from_min_size(Pos2::ZERO, Vec2::ZERO),
+        }
+    }
+
+    fn band_popup(&mut self, ctx: &egui::Context) {
+        let Some(b) = self.popup_band else { return };
+        let anchor = self.node_pos(self.last_rect, b) + Vec2::new(14.0, -60.0);
+        let live_now = f32::from_bits(self.shared.live_gain_db[b].load(Ordering::Relaxed));
+        let mut open = true;
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(22, 26, 32, 215))
+            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 190, 235, 110)))
+            .corner_radius(10.0)
+            .inner_margin(12.0);
+        egui::Window::new(format!("Dynamic EQ · Band {}", b + 1))
+            .open(&mut open)
+            .frame(frame)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(anchor)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("Dynamic gain  {:+.1} dB", live_now)).color(LIVE));
+                let band = &self.params.bands[b];
+                let mut thr = band.threshold.value();
+                if ui.add(egui::Slider::new(&mut thr, -60.0..=0.0).text("Threshold").suffix(" dB")).changed() {
+                    self.set_float(&band.threshold, thr);
+                }
+                let mut ratio = band.ratio.value();
+                if ui.add(egui::Slider::new(&mut ratio, 1.0..=20.0).text("Ratio")).changed() {
+                    self.set_float(&band.ratio, ratio);
+                }
+                let mut att = band.attack.value();
+                if ui.add(egui::Slider::new(&mut att, 0.1..=200.0).text("Attack").suffix(" ms")).changed() {
+                    self.set_float(&band.attack, att);
+                }
+                let mut rel = band.release.value();
+                if ui.add(egui::Slider::new(&mut rel, 5.0..=2000.0).text("Release").suffix(" ms")).changed() {
+                    self.set_float(&band.release, rel);
+                }
+            });
+        if !open {
+            self.popup_band = None;
         }
     }
 
@@ -241,12 +286,14 @@ impl NiceEguiApp for EqGui {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
         self.update_bar(ui.ctx());
+        self.band_popup(ui.ctx());
         let sample_rate = self.shared.sample_rate.load(Ordering::Relaxed) as f32;
         self.update_spectrum();
 
         let width = ui.available_width();
         let (outer, resp) = ui.allocate_exact_size(Vec2::new(width, PLOT_H), Sense::click_and_drag());
         let rect = outer.shrink2(Vec2::new(10.0, 10.0));
+        self.last_rect = rect;
         let painter = ui.painter_at(outer);
 
         painter.rect_filled(outer, 6.0, BG);
@@ -286,13 +333,30 @@ impl NiceEguiApp for EqGui {
         }
         painter.add(egui::Shape::line(curve, Stroke::new(1.8, CURVE)));
 
-        // live dynamic gain, drawn as a thin tick from each node
+        // live dynamic gain: a curve that moves with compression, plus a marker per node
+        let live: Vec<f32> = (0..NUM_BANDS)
+            .map(|b| f32::from_bits(self.shared.live_gain_db[b].load(Ordering::Relaxed)))
+            .collect();
+        if live.iter().any(|v| v.abs() > 0.05) {
+            let mut dyn_settings = settings.clone();
+            for b in 0..NUM_BANDS {
+                dyn_settings[b].max_gain_db += live[b];
+            }
+            let mut dcurve = Vec::with_capacity(rect.width() as usize / 2);
+            for px in (0..(rect.width() as usize)).step_by(2) {
+                let x = rect.left() + px as f32;
+                let f = Self::freq_of(rect, x);
+                let db: f32 = dyn_settings.iter().map(|s| band_response_db(s, sample_rate, f)).sum();
+                dcurve.push(Pos2::new(x, Self::y_of(rect, db.clamp(DB_MIN, DB_MAX), DB_MIN, DB_MAX)));
+            }
+            painter.add(egui::Shape::line(dcurve, Stroke::new(1.2, LIVE)));
+        }
         for b in 0..NUM_BANDS {
-            let live = f32::from_bits(self.shared.live_gain_db[b].load(Ordering::Relaxed));
-            let p = self.node_pos(rect, b);
-            if settings[b].enabled && live.abs() > 0.05 {
-                let ly = Self::y_of(rect, live, DB_MIN, DB_MAX);
+            if settings[b].enabled && live[b].abs() > 0.05 {
+                let p = self.node_pos(rect, b);
+                let ly = Self::y_of(rect, self.params.bands[b].max_gain.value() + live[b], DB_MIN, DB_MAX);
                 painter.line_segment([p, Pos2::new(p.x, ly)], Stroke::new(2.0, LIVE));
+                painter.circle_filled(Pos2::new(p.x, ly), 3.0, LIVE);
             }
         }
 
@@ -355,6 +419,11 @@ impl NiceEguiApp for EqGui {
         }
         if resp.drag_stopped() {
             self.dragging = false;
+        }
+        if resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.popup_band = self.nearest_node(rect, pos);
+            }
         }
         if let Some(pos) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);

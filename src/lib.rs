@@ -300,6 +300,11 @@ impl Plugin for CompDynamicsEq {
         } else {
             self.dsp.process(left, right, &settings);
         }
+        // publish per-band dynamic gain for the GUI (dB, negative = cut)
+        for b in 0..self.shared.live_gain_db.len() {
+            let v = if granular_on { 0.0 } else { self.dsp.live_gain_db(b) };
+            self.shared.live_gain_db[b].store(v.to_bits(), Ordering::Relaxed);
+        }
 
         // Output gain and ring-buffer feed for the spectrum (mono sum).
         let n = left.len().min(right.len());

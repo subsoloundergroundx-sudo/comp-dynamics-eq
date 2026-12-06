@@ -295,10 +295,8 @@ impl NiceEguiApp for EqGui {
         let rect = outer.shrink2(Vec2::new(10.0, 10.0));
         self.last_rect = rect;
         let painter = ui.painter_at(outer);
+        painter.rect_filled(outer, 8.0, BG);
 
-        painter.rect_filled(outer, 6.0, BG);
-
-        // grid
         for f in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
             let x = Self::x_of(rect, f);
             painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, GRID));
@@ -317,26 +315,42 @@ impl NiceEguiApp for EqGui {
             let x = rect.left() + px as f32;
             let f = Self::freq_of(rect, x);
             let k = ((f / bin_hz).round() as usize).clamp(1, self.spec_db.len() - 1);
-            let y = Self::y_of(rect, self.spec_db[k], SPEC_DB_MIN, SPEC_DB_MAX);
-            spec_pts.push(Pos2::new(x, y));
+            spec_pts.push(Pos2::new(x, Self::y_of(rect, self.spec_db[k], SPEC_DB_MIN, SPEC_DB_MAX)));
         }
-        painter.add(egui::Shape::line(spec_pts, Stroke::new(1.2, SPEC)));
+        painter.add(egui::Shape::line(spec_pts, Stroke::new(1.0, SPEC)));
+
+        let settings: Vec<_> = (0..NUM_BANDS).map(|b| self.band_settings(b)).collect();
+        let live: Vec<f32> = (0..NUM_BANDS)
+            .map(|b| f32::from_bits(self.shared.live_gain_db[b].load(Ordering::Relaxed)))
+            .collect();
+
+        // each enabled band: its own colour, filled from its own curve to 0 dB
+        for b in 0..NUM_BANDS {
+            if !settings[b].enabled {
+                continue;
+            }
+            let col = band_color(b).gamma_multiply(0.22);
+            for px in (0..(rect.width() as usize)).step_by(2) {
+                let x = rect.left() + px as f32;
+                let f = Self::freq_of(rect, x);
+                let db = band_response_db(&settings[b], sample_rate, f);
+                let y = Self::y_of(rect, db.clamp(DB_MIN, DB_MAX), DB_MIN, DB_MAX);
+                let (top, bottom) = if y < zy { (y, zy) } else { (zy, y) };
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + 2.0, bottom)), 0.0, col);
+            }
+        }
 
         // combined static curve
         let mut curve = Vec::with_capacity(rect.width() as usize / 2);
-        let settings: Vec<_> = (0..NUM_BANDS).map(|b| self.band_settings(b)).collect();
         for px in (0..(rect.width() as usize)).step_by(2) {
             let x = rect.left() + px as f32;
             let f = Self::freq_of(rect, x);
             let db: f32 = settings.iter().map(|s| band_response_db(s, sample_rate, f)).sum();
             curve.push(Pos2::new(x, Self::y_of(rect, db.clamp(DB_MIN, DB_MAX), DB_MIN, DB_MAX)));
         }
-        painter.add(egui::Shape::line(curve, Stroke::new(1.8, CURVE)));
+        painter.add(egui::Shape::line(curve, Stroke::new(1.6, CURVE)));
 
-        // live dynamic gain: a curve that moves with compression, plus a marker per node
-        let live: Vec<f32> = (0..NUM_BANDS)
-            .map(|b| f32::from_bits(self.shared.live_gain_db[b].load(Ordering::Relaxed)))
-            .collect();
+        // live dynamic curve: moves with compression
         if live.iter().any(|v| v.abs() > 0.05) {
             let mut dyn_settings = settings.clone();
             for b in 0..NUM_BANDS {
@@ -360,39 +374,40 @@ impl NiceEguiApp for EqGui {
             }
         }
 
-        // nodes
+        // nodes, coloured per band
         for b in 0..NUM_BANDS {
             let p = self.node_pos(rect, b);
             let on = settings[b].enabled;
-            let r = if b == self.selected { 6.5 } else { 5.0 };
-            let col = if on { NODE } else { NODE_OFF };
+            let col = if on { band_color(b) } else { NODE_OFF };
+            let r = if b == self.selected { 7.0 } else { 5.5 };
             painter.circle_filled(p, r, col);
+            painter.circle_stroke(p, r, Stroke::new(1.0, BG));
             if b == self.selected {
-                painter.circle_stroke(p, r + 3.0, Stroke::new(1.0, col));
+                painter.circle_stroke(p, r + 4.0, Stroke::new(1.5, col));
             }
             painter.text(
-                p + Vec2::new(0.0, -14.0),
+                p + Vec2::new(0.0, -15.0),
                 egui::Align2::CENTER_CENTER,
                 format!("{}", b + 1),
                 egui::FontId::proportional(11.0),
-                TEXT,
+                if on { col } else { TEXT },
             );
         }
 
         // readout for the selected band
         let sel = &self.params.bands[self.selected];
         painter.text(
-            Pos2::new(rect.left(), outer.top() + 2.0),
+            Pos2::new(rect.left(), outer.top() + 4.0),
             egui::Align2::LEFT_TOP,
             format!(
-                "{}   {:.0} Hz   Q {:.2}   {:+.1} dB",
+                "Band {}   {:.0} Hz   Q {:.2}   {:+.1} dB",
                 self.selected + 1,
                 sel.freq.value(),
                 sel.q.value(),
                 sel.max_gain.value()
             ),
             egui::FontId::proportional(12.0),
-            CURVE,
+            band_color(self.selected),
         );
 
         // mouse: node interaction
@@ -436,34 +451,67 @@ impl NiceEguiApp for EqGui {
             }
         }
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        // dynamics strip for the selected band
-        ui.horizontal(|ui| {
-            let band = &self.params.bands[self.selected];
-            ui.label(egui::RichText::new("Threshold").color(TEXT));
-            let mut thr = band.threshold.value();
-            if ui.add(egui::Slider::new(&mut thr, -60.0..=0.0).suffix(" dB")).changed() {
-                self.set_float(&band.threshold, thr);
+        // knobs for the selected band, coloured like its node
+        let b = self.selected;
+        let col = band_color(b);
+        let live_b = live[b];
+        ui.horizontal_wrapped(|ui| {
+            let band = &self.params.bands[b];
+
+            let f = band.freq.value();
+            let mut t = to_norm(f, 20.0, 20_000.0, true);
+            if knob(ui, "Freq", &mut t, col, &format!("{:.0} Hz", f)) {
+                self.set_float(&band.freq, from_norm(t, 20.0, 20_000.0, true));
             }
-            ui.label(egui::RichText::new("Ratio").color(TEXT));
-            let mut ratio = band.ratio.value();
-            if ui.add(egui::Slider::new(&mut ratio, 1.0..=20.0)).changed() {
-                self.set_float(&band.ratio, ratio);
+
+            let g = band.max_gain.value();
+            let mut t = to_norm(g, -24.0, 24.0, false);
+            if knob(ui, "Gain", &mut t, col, &format!("{:+.1} dB", g)) {
+                self.set_float(&band.max_gain, from_norm(t, -24.0, 24.0, false));
             }
-            ui.label(egui::RichText::new("Attack").color(TEXT));
-            let mut att = band.attack.value();
-            if ui.add(egui::Slider::new(&mut att, 0.1..=200.0).suffix(" ms")).changed() {
-                self.set_float(&band.attack, att);
+
+            let q = band.q.value();
+            let mut t = to_norm(q, 0.1, 18.0, true);
+            if knob(ui, "Q", &mut t, col, &format!("{:.2}", q)) {
+                self.set_float(&band.q, from_norm(t, 0.1, 18.0, true));
             }
-            ui.label(egui::RichText::new("Release").color(TEXT));
-            let mut rel = band.release.value();
-            if ui.add(egui::Slider::new(&mut rel, 5.0..=2000.0).suffix(" ms")).changed() {
-                self.set_float(&band.release, rel);
+
+            let thr = band.threshold.value();
+            let mut t = to_norm(thr, -60.0, 0.0, false);
+            if knob(ui, "Dynamic", &mut t, LIVE, &format!("{:.1} dB  {:+.1}", thr, live_b)) {
+                self.set_float(&band.threshold, from_norm(t, -60.0, 0.0, false));
+            }
+
+            let ratio = band.ratio.value();
+            let mut t = to_norm(ratio, 1.0, 20.0, false);
+            if knob(ui, "Ratio", &mut t, col, &format!("{:.1}:1", ratio)) {
+                self.set_float(&band.ratio, from_norm(t, 1.0, 20.0, false));
+            }
+
+            let att = band.attack.value();
+            let mut t = to_norm(att, 0.1, 200.0, true);
+            if knob(ui, "Attack", &mut t, col, &format!("{:.1} ms", att)) {
+                self.set_float(&band.attack, from_norm(t, 0.1, 200.0, true));
+            }
+
+            let rel = band.release.value();
+            let mut t = to_norm(rel, 5.0, 2000.0, true);
+            if knob(ui, "Release", &mut t, col, &format!("{:.0} ms", rel)) {
+                self.set_float(&band.release, from_norm(t, 5.0, 2000.0, true));
+            }
+
+            let out = self.params.output.value();
+            let mut t = to_norm(out, -24.0, 24.0, false);
+            if knob(ui, "Output", &mut t, CURVE, &format!("{:+.1} dB", out)) {
+                self.set_float(&self.params.output, from_norm(t, -24.0, 24.0, false));
             }
         });
-        ui.horizontal(|ui| {
-            let band = &self.params.bands[self.selected];
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let band = &self.params.bands[b];
             ui.label(egui::RichText::new("Mode").color(TEXT));
             let mut mode = band.mode.value();
             let before = mode;
@@ -529,12 +577,86 @@ impl NiceEguiApp for EqGui {
                     setter.end_set_parameter(&self.params.resolution);
                 }
             }
-            ui.add_space(16.0);
-            ui.label(egui::RichText::new("Output").color(TEXT));
-            let mut out = self.params.output.value();
-            if ui.add(egui::Slider::new(&mut out, -24.0..=24.0).suffix(" dB")).changed() {
-                self.set_float(&self.params.output, out);
-            }
         });
     }
+}
+
+/// One colour per band, harmonious on the dark background.
+fn band_color(b: usize) -> Color32 {
+    const PALETTE: [Color32; 12] = [
+        Color32::from_rgb(64, 224, 208),
+        Color32::from_rgb(167, 139, 250),
+        Color32::from_rgb(251, 191, 36),
+        Color32::from_rgb(244, 114, 182),
+        Color32::from_rgb(163, 230, 53),
+        Color32::from_rgb(56, 189, 248),
+        Color32::from_rgb(251, 146, 60),
+        Color32::from_rgb(232, 121, 249),
+        Color32::from_rgb(52, 211, 153),
+        Color32::from_rgb(129, 140, 248),
+        Color32::from_rgb(253, 224, 71),
+        Color32::from_rgb(248, 113, 113),
+    ];
+    PALETTE[b % PALETTE.len()]
+}
+
+/// Parameter value -> knob position in [0, 1].
+fn to_norm(v: f32, lo: f32, hi: f32, log: bool) -> f32 {
+    let t = if log {
+        (v.max(lo) / lo).ln() / (hi / lo).ln()
+    } else {
+        (v - lo) / (hi - lo)
+    };
+    t.clamp(0.0, 1.0)
+}
+
+/// Knob position in [0, 1] -> parameter value.
+fn from_norm(t: f32, lo: f32, hi: f32, log: bool) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if log { lo * (hi / lo).powf(t) } else { lo + (hi - lo) * t }
+}
+
+/// Rotary knob: drag up or down to change. Returns true when the value moved.
+fn knob(ui: &mut egui::Ui, label: &str, t: &mut f32, color: Color32, value: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 86.0), Sense::click_and_drag());
+    let mut changed = false;
+    if resp.dragged() {
+        *t = (*t - resp.drag_delta().y * 0.005).clamp(0.0, 1.0);
+        changed = true;
+    }
+    let painter = ui.painter_at(rect);
+    let c = Pos2::new(rect.center().x, rect.top() + 28.0);
+    let r = 22.0;
+    let a0 = std::f32::consts::PI * 0.75;
+    let sweep = std::f32::consts::PI * 1.5;
+    let arc = |from: f32, to: f32| -> Vec<Pos2> {
+        (0..=32)
+            .map(|i| {
+                let a = from + (to - from) * i as f32 / 32.0;
+                Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+            })
+            .collect()
+    };
+    painter.add(egui::Shape::line(arc(a0, a0 + sweep), Stroke::new(3.0, GRID)));
+    if *t > 0.0 {
+        painter.add(egui::Shape::line(arc(a0, a0 + sweep * *t), Stroke::new(3.0, color)));
+    }
+    let ang = a0 + sweep * *t;
+    let dir = Vec2::new(ang.cos(), ang.sin());
+    painter.line_segment([c + dir * 6.0, c + dir * (r - 5.0)], Stroke::new(2.0, color));
+    painter.text(
+        Pos2::new(rect.center().x, rect.top() + 60.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        TEXT,
+    );
+    painter.text(
+        Pos2::new(rect.center().x, rect.top() + 75.0),
+        egui::Align2::CENTER_CENTER,
+        value,
+        egui::FontId::proportional(11.0),
+        CURVE,
+    );
+    changed
 }
